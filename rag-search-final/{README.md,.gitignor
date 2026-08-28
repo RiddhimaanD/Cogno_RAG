@@ -1,72 +1,74 @@
 # Cogno
 
-AI-powered semantic search over your own private documents. Upload files, Cogno
-chunks + embeds them, stores vectors in Supabase (pgvector), and answers your
-questions with a local LLM (Ollama) grounded in citations back to the source
-documents — a full Retrieval-Augmented Generation (RAG) pipeline.
+Self-hosted RAG search over your own documents. Upload files, ask questions, get answers grounded in citations back to the source.
 
 ## Stack
 
-- **Frontend**: React + Vite + TypeScript, Supabase Auth (email/password)
+- **Frontend**: React + Vite + TypeScript
 - **Backend**: Node + Express + TypeScript
-- **DB / Vector store**: Supabase Postgres + `pgvector`
-- **LLM + Embeddings**: [Ollama](https://ollama.com) running locally
-  (default models: `llama3.1` for generation, `nomic-embed-text` for
-  embeddings — both configurable via `.env`)
-- **PDF OCR fallback**: `pdfjs-dist` + `@napi-rs/canvas` rasterize pages,
-  `tesseract.js` OCRs them when the text layer is too thin (see
-  `backend/src/services/ocr.ts`)
-- **PDF image captioning**: pages containing images are rendered and
-  described by a local vision model (default `llava`, via Ollama — pull
-  with `ollama pull llava`), turning image content into searchable chunks
-  (see `backend/src/services/imageCaptioning.ts`)
+- **Database / Auth / Storage**: Supabase (Postgres + pgvector + Auth + Storage)
+- **LLM + embeddings**: [Ollama](https://ollama.com), running locally
+- **PDF OCR fallback**: `pdfjs-dist` + `@napi-rs/canvas` + `tesseract.js`, for scanned/low-text PDFs
+- **PDF image captioning**: local vision model (default `llava`), for describing images/figures
 
-## Architecture
+## Features
+
+- Upload `.pdf`, `.docx`, `.txt`, `.md` — parsed, chunked, embedded, indexed automatically
+- Semantic search with cited source chunks
+- Query history per user
+- Scanned PDFs: auto-detected and OCR'd if the text layer is too thin
+- Images/figures in PDFs: detected and captioned so they're searchable too
+- Processing status + warnings (OCR used, images found, extraction issues) shown per document
+
+## Setup
+
+1. **Supabase**: create a project, run both migrations in the SQL editor in order:
+   - `backend/src/supabase/migrations/001_init.sql`
+   - `backend/src/supabase/migrations/002_add_pdf_metadata.sql`
+2. **Ollama**:
+   ```bash
+   ollama serve
+   ollama pull llama3.1
+   ollama pull nomic-embed-text
+   ollama pull llava   # optional — only needed for image captioning
+   ```
+3. **Backend**:
+   ```bash
+   cd backend
+   cp .env.example .env   # fill in Supabase URL + anon + service role keys
+   npm install
+   npm run dev             # http://localhost:4000
+   ```
+4. **Frontend**:
+   ```bash
+   cd frontend
+   cp .env.example .env   # same Supabase URL + anon key, API base URL
+   npm install
+   npm run dev             # http://localhost:5173
+   ```
+5. Sign up in the app, upload a document, then search.
+
+## Project structure
 
 ```
-frontend (React/Vite)
-   │  Supabase JS client (auth) + fetch (REST)
-   ▼
-backend (Express)
-   │  authMiddleware verifies Supabase JWT
-   ├─ /auth/*       → session helpers (Supabase Auth passthrough)
-   ├─ /documents/*  → upload → fileParser → chunker → embeddings → Postgres
-   └─ /query/*      → embed question → vectorSearch (pgvector) → llm → answer + citations
-   ▼
-Supabase (Postgres + pgvector + Storage)
-   ▲
-Ollama (local) — /api/embeddings, /api/generate
+backend/
+  src/
+    routes/         auth, documents, query
+    services/       parsing, chunking, embeddings, LLM, OCR, image captioning
+    middleware/     auth check, error handling
+    supabase/       SQL migrations
+frontend/
+  src/
+    pages/          Login, Dashboard, Search
+    components/     auth, documents, query, ui
+    hooks/          useAuth, useDocuments, useQuery
+    lib/            Supabase client, API wrapper
 ```
 
-## Getting started
+## Extend next
 
-1. **Supabase**: create a project, run `backend/src/supabase/migrations/001_init.sql`
-   then `002_add_pdf_metadata.sql` in the SQL editor (enables `pgvector`,
-   creates tables + RLS policies, adds OCR/image metadata columns).
-2. **Ollama**: `ollama pull llama3.1 && ollama pull nomic-embed-text && ollama pull llava`,
-   make sure `ollama serve` is running. (`llava` is only needed for image
-   captioning in PDFs — skip it if you don't care about that feature, but
-   captioning will fail gracefully with a logged warning if it's missing.)
-3. **Backend**: `cd backend && cp .env.example .env` (fill in Supabase URL/keys),
-   `npm install && npm run dev`.
-4. **Frontend**: `cd frontend && cp .env.example .env` (fill in Supabase URL/anon
-   key + backend URL), `npm install && npm run dev`.
-
-## Build progress log
-
-This section is updated after every major chunk of work so the build can be
-picked up seamlessly from a fresh session if needed.
-
-- [x] Repo structure reviewed, full file list confirmed with user
-- [x] Backend: config, env, migrations (`config.ts`, `.env.example`, `001_init.sql` — pgvector, documents/document_chunks/query_history tables, RLS, `match_chunks` RPC, storage bucket)
-- [x] Backend: middleware (`authMiddleware.ts` verifies Supabase JWT + exports shared `supabaseAdmin` client, `errorHandler.ts` + `AppError`/`asyncHandler`)
-- [x] Backend: services (`fileParser.ts` pdf/docx/txt/md, `chunker.ts` paragraph-aware overlap chunking, `embeddings.ts` + `llm.ts` call local Ollama via `fetch`, `vectorSearch.ts` calls `match_chunks` RPC)
-- [x] Backend: routes (`auth.ts` session check, `documents.ts` upload+async pipeline+list/get/delete, `query.ts` embed→search→generate+history) and `index.ts` wiring it all together
-- [x] Frontend: infra — `types/database.ts` (rows mirroring `001_init.sql`) + `types/index.ts` (API response shapes matching the Express routes exactly), `lib/supabaseClient.ts` (auth-only Supabase client), `lib/api.ts` (fetch wrapper attaching `Authorization: Bearer <session token>` for /auth, /documents, /query). Note: found the repo's README was saved under a mangled filename `{README.md,.gitignor` (leftover brace-expansion typo) — renamed to `README.md`, no content changed.
-- [x] Frontend: hooks — `useAuth.ts` (Context+Provider, plain `.ts` using `createElement` instead of JSX since esbuild won't parse JSX in non-`.tsx` files), `useDocuments.ts` (list/upload/delete + polling while any doc is `uploaded|parsing|chunking|embedding`), `useQuery.ts` (ask + history)
-- [x] Frontend: ui components — `Spinner.tsx`, `Button.tsx` (variant/loading over `.btn*`), `Modal.tsx` (Escape/overlay close), `Toast.tsx` (self-contained Provider+hook+stack). Extended `index.css` with spinner/modal/toast rules matching existing tokens.
-- [x] Frontend: auth components + LoginPage — `LoginForm.tsx`, `SignupForm.tsx` (password confirm + "check your email" state for when Supabase email-confirmation is on), `LoginPage.tsx` (tab-switch between them, redirects to `/search` once a session exists)
-- [x] Frontend: document components + DashboardPage — `ProcessingStatus.tsx` (status badge mapped to the `documents.status` enum), `DocumentCard.tsx`, `DocumentList.tsx` (per-row delete-in-flight tracking), `UploadDropzone.tsx` (drag/drop + click, client-side extension check before hitting the network), `DashboardPage.tsx` (wires `useDocuments` + toasts on upload/delete/ready). Extended `index.css` with badge tones, dropzone, doc-list, nav-link styles.
-- [x] Frontend: query components + SearchPage — `SearchBar.tsx` (Enter to submit, Shift+Enter for newline), `SourceCitations.tsx`, `AnswerPanel.tsx` (takes `answer`/`sources` directly, not a full `QueryResponse`, so a selected history entry can reuse it without stored source content), `QueryHistory.tsx`, `SearchPage.tsx` (two-column layout, wires `useQuery`). Extended `index.css` with search-layout/search-bar/answer/citation/history styles.
-- [x] Final pass: wiring check (all export names/relative import paths cross-checked, no empty files remain), README polish. Frontend build complete — all 26 scaffolded `frontend/src` files populated, path comment as first line in every file, extended `index.css` with matching-token styles for every new component.
-- [x] Post-delivery fix: added `frontend/src/vite-env.d.ts` (`/// <reference types="vite/client" />`) — this is the one file every `npm create vite` scaffold normally includes but wasn't in the original file list. Without it, TS can't resolve `import "./index.css"` in `main.tsx` or type `import.meta.env`, which is why that import line showed a red underline. Simplified `lib/supabaseClient.ts` and `lib/api.ts` back to plain `import.meta.env.VITE_*` now that it's properly typed.
+- Streaming LLM responses instead of full-response wait
+- Reranking retrieved chunks before generation
+- Token-aware chunking (currently paragraph-based with fixed overlap)
+- Per-document / multi-document filtering in search
+- Parallelize OCR and image captioning across pages (currently sequential)
